@@ -191,7 +191,7 @@ $stats = [
     ['UPTIME',  fmt_uptime($upRaw),                    'since last boot'],
     ['CPU',     $cpuCount . ' vCPU',                   $cpuModel],
     ['MEMORY',  fmt_bytes($memUsed),                    $memPct . '% of ' . fmt_bytes($memTotal, 1)],
-    ['STORAGE', fmt_bytes($diskFree) . ' free',         $diskPct . '% used of ' . fmt_bytes($diskTotal, 1)],
+    ['STORAGE', fmt_bytes($diskFree),                 'free · ' . (int) round($diskPct) . '% of ' . fmt_bytes($diskTotal, 1)],
 ];
 $colX = [80, 350, 620, 890];
 $colW = 240;
