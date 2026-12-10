@@ -69,7 +69,7 @@ php -m | grep -i '^gd$'
 
 ```bash
 sudo mkdir -p /var/www
-sudo git clone https://github.com/<you>/instabox-dashboard.git /opt/instabox
+sudo git clone https://github.com/manikdae34/instabox-dashboard.git /opt/instabox
 cd /opt/instabox
 ```
 
@@ -257,7 +257,7 @@ On RHEL/Alma/Rocky use `dnf install httpd php php-gd`; the `.htaccess` works the
 ## 6. Docker
 
 ```bash
-git clone https://github.com/<you>/instabox-dashboard.git
+git clone https://github.com/manikdae34/instabox-dashboard.git
 cd instabox-dashboard
 
 # option A — compose

@@ -39,7 +39,7 @@ No database, no build step, no Node.js.
 ## Quick start (local)
 
 ```bash
-git clone https://github.com/<you>/instabox-dashboard.git
+git clone https://github.com/manikdae34/instabox-dashboard.git
 cd instabox-dashboard
 
 # PHP built-in server — enough for a first look
