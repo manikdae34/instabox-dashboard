@@ -1,0 +1,16 @@
+services:
+  dashboard:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: instabox-dashboard:latest
+    container_name: instabox
+    ports:
+      - "8080:80"
+    restart: unless-stopped
+    # Optional: keep generated OG images between restarts
+    volumes:
+      - og-cache:/var/www/html/cache
+
+volumes:
+  og-cache:

@@ -1,0 +1,20 @@
+# Runtime artifacts
+public/cache/*.png
+public/cache/*.tmp
+public/cache/.htaccess
+
+# Logs and OS noise
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local tooling
+node_modules/
+vendor/
+.phpunit.result.cache
+
+# Local environment
+.env
+.env.*
+!.env.example

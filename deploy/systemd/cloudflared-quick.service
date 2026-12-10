@@ -1,0 +1,23 @@
+# /etc/systemd/system/cloudflared-quick.service
+#
+# Temporary Cloudflare Quick Tunnel — no account or domain required.
+# The public https://<random>.trycloudflare.com URL is printed to the journal
+# and changes every time the service restarts:
+#   sudo journalctl -u cloudflared-quick -n 50 --no-pager | grep trycloudflare
+#
+# For a permanent hostname use cloudflared-named.service instead.
+
+[Unit]
+Description=Cloudflare Quick Tunnel (trycloudflare.com)
+After=network-online.target nginx.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/cloudflared tunnel --no-autoupdate --url http://127.0.0.1:80 --loglevel info --logfile /var/log/cloudflared.log
+Restart=always
+RestartSec=3
+StandardOutput=null
+
+[Install]
+WantedBy=multi-user.target

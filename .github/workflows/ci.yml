@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: gd, mbstring
+          coverage: none
+
+      - name: Lint PHP
+        run: |
+          php -l public/index.php
+          php -l public/og.php
+          php -l bin/make-icons.php
+
+      - name: Lint shell
+        run: bash -n deploy/deploy.sh
+
+      - name: Validate JSON manifest
+        run: php -r '$j = json_decode(file_get_contents("public/manifest.webmanifest"), true); if (!$j) { fwrite(STDERR, "invalid JSON\n"); exit(1); } echo $j["name"], "\n";'
+
+      - name: Generate icons (smoke test)
+        run: |
+          php bin/make-icons.php /tmp/icons
+          test -s /tmp/icons/icon-512.png

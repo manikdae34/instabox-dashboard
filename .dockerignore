@@ -1,0 +1,11 @@
+.git
+.github
+docs
+.gitignore
+.gitattributes
+.editorconfig
+README.md
+LICENSE
+public/cache/*.png
+public/cache/*.tmp
+node_modules

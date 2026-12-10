@@ -1,0 +1,38 @@
+# instabox — Apache configuration
+# Works at the domain root or inside a subdirectory (mod_rewrite is path-relative).
+
+DirectoryIndex index.php
+Options -Indexes
+
+AddType application/manifest+json .webmanifest
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # Public URL for the generated social card
+    RewriteRule ^og\.png$ og.php [L]
+
+    # Never expose the generated OG cache directly
+    RewriteRule ^cache/ - [R=404,L]
+</IfModule>
+
+<IfModule mod_headers.c>
+    # Service worker must always be revalidated so updates land immediately
+    <Files "sw.js">
+        Header set Cache-Control "no-cache, must-revalidate"
+        Header set Service-Worker-Allowed "/"
+    </Files>
+    <Files "manifest.webmanifest">
+        Header set Cache-Control "public, max-age=3600"
+    </Files>
+    Header set X-Content-Type-Options "nosniff"
+    Header set X-Frame-Options "SAMEORIGIN"
+    Header set Referrer-Policy "strict-origin-when-cross-origin"
+</IfModule>
+
+# Deny dotfiles (.env, .git, .htaccess itself, …)
+<IfModule mod_authz_core.c>
+    <FilesMatch "^\.">
+        Require all denied
+    </FilesMatch>
+</IfModule>
