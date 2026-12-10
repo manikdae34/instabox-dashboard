@@ -1,7 +1,7 @@
 {
   "name": "instabox — Server Dashboard",
   "short_name": "instabox",
-  "description": "Live server health, uptime, memory, storage and network details served over a Cloudflare Tunnel.",
+  "description": "Live server health, uptime, memory, storage and network details — with a light/dark theme and offline support.",
   "id": "/",
   "start_url": "/?source=pwa",
   "scope": "/",
@@ -31,6 +31,22 @@
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
+    }
+  ],
+  "screenshots": [
+    {
+      "src": "/assets/shots/desktop-light.png",
+      "sizes": "1440x1000",
+      "type": "image/png",
+      "form_factor": "wide",
+      "label": "Live health summary and server vitals"
+    },
+    {
+      "src": "/assets/shots/mobile-dark.png",
+      "sizes": "828x1720",
+      "type": "image/png",
+      "form_factor": "narrow",
+      "label": "Mobile dark mode"
     }
   ],
   "shortcuts": [

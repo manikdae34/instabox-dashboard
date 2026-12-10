@@ -1,175 +1,96 @@
 <?php
 declare(strict_types=1);
 
-/* ---------- helpers ---------- */
+require __DIR__ . '/lib/system.php';
 
-function read_file_safe(string $path): string {
-    if (!is_readable($path)) return '';
-    $data = @file_get_contents($path);
-    return $data === false ? '' : $data;
-}
+$m      = system_metrics();
+$health = health_report($m);
 
-/** Parse "Key: value" blocks from /proc files (tolerates tab before colon). */
-function kv(string $text, string $key): string {
-    if (preg_match('/^' . preg_quote($key, '/') . '\s*:\s*(.+)$/m', $text, $m)) {
-        return trim($m[1]);
-    }
-    return '';
-}
+/* Convenience aliases keep the markup readable. */
+$hostname   = $m['host']['hostname'];
+$kernel     = $m['host']['kernel'];
+$arch       = $m['host']['arch'];
+$serverSoft = $m['host']['server'];
+$phpVersion = $m['host']['php'];
+$phpSapi    = $m['host']['sapi'];
 
-/** Parse KEY=VALUE file such as /etc/os-release. */
-function os_release(string $key): string {
-    static $data = null;
-    if ($data === null) {
-        $data = [];
-        foreach (explode("\n", read_file_safe('/etc/os-release')) as $line) {
-            if (!str_contains($line, '=')) continue;
-            [$k, $v] = explode('=', $line, 2);
-            $data[trim($k)] = trim($v, " \t\"'");
-        }
-    }
-    return $data[$key] ?? '';
-}
+$osName    = $m['os']['name'];
+$osVersion = $m['os']['version'];
+$osFamily  = $m['os']['family'];
 
-/** Best-effort primary IPv4 of this host. */
-function local_ipv4(): string {
-    $server = $_SERVER['SERVER_ADDR'] ?? '';
-    if (filter_var($server, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) && !str_starts_with($server, '127.')) {
-        return $server;
-    }
-    $candidate = null;
-    foreach (@file('/proc/net/fib_trie', FILE_IGNORE_NEW_LINES) ?: [] as $line) {
-        if (preg_match('/\|\s*--\s*(\d{1,3}(?:\.\d{1,3}){3})/', $line, $m)) {
-            $candidate = $m[1];
-        } elseif ($candidate !== null && str_contains($line, '32 host LOCAL')) {
-            if (!str_starts_with($candidate, '127.')) return $candidate;
-            $candidate = null;
-        }
-    }
-    return filter_var($server, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) ? $server : '127.0.0.1';
-}
+$uptimeRaw = $m['uptime']['seconds'];
+$uptimeStr = $m['uptime']['human'];
 
-function ini_bytes(string $value): float {
-    $value = trim($value);
-    if ($value === '' || $value === '-1') return -1;
-    $num  = (float) $value;
-    $unit = strtolower(substr($value, -1));
-    return match ($unit) {
-        'g' => $num * 1024 ** 3,
-        'm' => $num * 1024 ** 2,
-        'k' => $num * 1024,
-        default => $num,
-    };
-}
+$loadAvg = array_map(fn($v) => number_format((float) $v, 2), [$m['load']['1'], $m['load']['5'], $m['load']['15']]);
+$loadPct = $m['load']['percent'];
 
-function fmt_bytes(float $bytes, int $precision = 1): string {
-    if ($bytes < 0) return 'unlimited';
-    $units = ['B', 'KB', 'MB', 'GB', 'TB'];
-    $i = 0;
-    while ($bytes >= 1024 && $i < count($units) - 1) {
-        $bytes /= 1024;
-        $i++;
-    }
-    return round($bytes, $precision) . ' ' . $units[$i];
-}
+$cpuCount = $m['cpu']['count'];
+$cpuModel = $m['cpu']['model'];
 
-function fmt_uptime(float $seconds): string {
-    $s = (int) $seconds;
-    $d = intdiv($s, 86400);
-    $h = intdiv($s % 86400, 3600);
-    $m = intdiv($s % 3600, 60);
-    $parts = [];
-    if ($d) $parts[] = $d . 'd';
-    if ($h) $parts[] = $h . 'h';
-    $parts[] = $m . 'm';
-    return implode(' ', $parts);
-}
+$memTotal  = $m['memory']['total'];
+$memAvail  = $m['memory']['available'];
+$memUsed   = $m['memory']['used'];
+$memPct    = $m['memory']['percent'];
+$swapTotal = $m['memory']['swap_total'];
+$swapUsed  = $m['memory']['swap_used'];
+$memLimit  = $m['memory']['limit'];
+$memPeak   = $m['memory']['peak'];
+$memNow    = $m['memory']['usage'];
+$limitPct  = $m['memory']['limit_percent'];
 
-/* ---------- gather data ---------- */
+$diskTotal = $m['disk']['total'];
+$diskFree  = $m['disk']['free'];
+$diskUsed  = $m['disk']['used'];
+$diskPct   = $m['disk']['percent'];
+$dataTotal = $m['disk']['data_total'];
+$dataFree  = $m['disk']['data_free'];
+$hasData   = $m['disk']['has_data'];
 
-$osName    = os_release('PRETTY_NAME') ?: php_uname('s');
-$osVersion = os_release('VERSION_ID');
-$osFamily  = os_release('ID') ?: 'linux';
-
-$hostname   = gethostname() ?: 'unknown';
-$kernel     = php_uname('r');
-$arch       = php_uname('m');
-$serverSoft = $_SERVER['SERVER_SOFTWARE'] ?? 'nginx';
-$phpVersion = PHP_VERSION;
-
-$uptimeRaw = (float) (explode(' ', read_file_safe('/proc/uptime'))[0] ?? 0);
-$uptimeStr = $uptimeRaw > 0 ? fmt_uptime($uptimeRaw) : 'n/a';
-
-$load = function_exists('sys_getloadavg') ? sys_getloadavg() : false;
-if (!$load) {
-    $load = array_map('floatval', array_slice(explode(' ', read_file_safe('/proc/loadavg')), 0, 3));
-}
-$loadAvg  = array_map(fn($v) => number_format((float)$v, 2), $load ?: [0, 0, 0]);
-$cpuCount = 0;
-$cpuModel = '';
-foreach (preg_split('/\n\s*\n/', trim(read_file_safe('/proc/cpuinfo'))) as $block) {
-    if ($cpuModel === '') {
-        $cpuModel = kv($block, 'model name') ?: kv($block, 'Model') ?: kv($block, 'Hardware');
-    }
-    if (preg_match('/^processor\s*:/m', $block)) $cpuCount++;
-}
-if ($cpuCount === 0) $cpuCount = 1;
-$cpuModel = preg_replace('/\s+/', ' ', $cpuModel) ?: 'Unknown CPU';
-
-$meminfo   = read_file_safe('/proc/meminfo');
-$memTotal  = (float) filter_var(kv($meminfo, 'MemTotal'), FILTER_SANITIZE_NUMBER_FLOAT, FILTER_FLAG_ALLOW_FRACTION) * 1024;
-$memAvail  = (float) filter_var(kv($meminfo, 'MemAvailable'), FILTER_SANITIZE_NUMBER_FLOAT, FILTER_FLAG_ALLOW_FRACTION) * 1024;
-$memUsed   = max(0, $memTotal - $memAvail);
-$memPct    = $memTotal > 0 ? round($memUsed / $memTotal * 100, 1) : 0;
-$swapTotal = (float) filter_var(kv($meminfo, 'SwapTotal'), FILTER_SANITIZE_NUMBER_FLOAT, FILTER_FLAG_ALLOW_FRACTION) * 1024;
-$swapFree  = (float) filter_var(kv($meminfo, 'SwapFree'), FILTER_SANITIZE_NUMBER_FLOAT, FILTER_FLAG_ALLOW_FRACTION) * 1024;
-
-$diskTotal = (float) @disk_total_space('/');
-$diskFree  = (float) @disk_free_space('/');
-$diskUsed  = $diskTotal - $diskFree;
-$diskPct   = $diskTotal > 0 ? round($diskUsed / $diskTotal * 100, 1) : 0;
-
-$dataTotal = (float) @disk_total_space('/data');
-$dataFree  = (float) @disk_free_space('/data');
-$hasData   = $dataTotal > 0;
-
-$loadPct = min(100, round(((float)$load[0] / max(1, $cpuCount)) * 100, 1));
-
-$memLimit  = ini_bytes((string) ini_get('memory_limit'));
-$memPeak   = (float) memory_get_peak_usage(true);
-$memNow    = (float) memory_get_usage(true);
-$limitPct  = $memLimit > 0 ? min(100, round($memPeak / $memLimit * 100, 1)) : 0;
-
-$clientIp = $_SERVER['HTTP_CF_CONNECTING_IP']
-    ?? $_SERVER['HTTP_X_FORWARDED_FOR']
-    ?? $_SERVER['REMOTE_ADDR']
-    ?? 'unknown';
-if (str_contains($clientIp, ',')) $clientIp = trim(explode(',', $clientIp)[0]);
-
-$serverIp = local_ipv4();
-$proto    = $_SERVER['HTTP_X_FORWARDED_PROTO'] ?? ((!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http');
-$protocol = strtolower(trim(explode(',', (string) $proto)[0]));
-$host     = $_SERVER['HTTP_HOST'] ?? 'localhost';
-$behindCf = isset($_SERVER['HTTP_CF_RAY']);
+$clientIp = $m['network']['client_ip'];
+$serverIp = $m['network']['server_ip'];
+$protocol = $m['protocol']['scheme'];
+$host     = $m['protocol']['host'];
+$behindCf = $m['protocol']['behind_cloudflare'];
+$origin   = $m['protocol']['origin'];
+$isHttps  = $protocol === 'https';
 $selfUrl  = $protocol . '://' . $host . ($_SERVER['REQUEST_URI'] ?? '/');
+
+$routeText    = $behindCf ? 'Cloudflare edge → tunnel' : ($isHttps ? 'Direct connection · TLS' : 'Direct connection');
+$tlsText      = $isHttps ? ($behindCf ? 'Cloudflare edge' : 'Terminated at origin') : 'Not enabled';
+$heroServed   = $behindCf
+    ? 'served over secure HTTPS through a Cloudflare Tunnel'
+    : ($isHttps ? 'served directly over HTTPS' : 'served over plain HTTP');
+$deliveryNote = $behindCf
+    ? 'Requests terminate at the nearest Cloudflare PoP and travel through an encrypted tunnel — no inbound ports are exposed.'
+    : ($isHttps
+        ? 'TLS is terminated at this origin. No reverse proxy or tunnel sits in front of the web server.'
+        : 'This origin is reachable over plain HTTP. Put it behind HTTPS before exposing it publicly.');
 
 $ogTitle = $hostname . ' · Server Dashboard';
 $ogDesc  = sprintf(
-    '%s · %s + PHP %s · uptime %s · memory %d%% · storage %d%% — live system overview served over Cloudflare Tunnel.',
+    '%s · %s + PHP %s · uptime %s · memory %d%% · storage %d%% — live system overview.',
     $osName, $serverSoft, $phpVersion, $uptimeStr, (int) round($memPct), (int) round($diskPct)
 );
 $ogImage = $protocol . '://' . $host . '/og.png';
 $ogUrl   = $protocol . '://' . $host . '/';
 
-$grade = fn(float $p): string => $p > 90 ? 'bad' : ($p > 65 ? 'warn' : 'ok');
+$grade = fn(float $p, float $warn = 75.0, float $crit = 90.0): string => metric_tone($p, $warn, $crit);
 
-$bar = function (float $pct, string $class = '') use (&$bar): void {
+$bar = function (float $pct, string $class = '', string $id = ''): void {
     $p = max(0, min(100, $pct));
-    echo '<div class="progress"><span class="progress__fill ' . $class . '" style="width:' . $p . '%"></span></div>';
+    echo '<div class="progress"' . ($id !== '' ? ' id="' . htmlspecialchars($id) . '"' : '')
+       . '><span class="progress__fill ' . $class . '" style="width:' . $p . '%"></span></div>';
 };
 
-$ribbon = fn(string $tone, string $text): string =>
-    '<span class="ribbon ribbon--' . $tone . '">' . htmlspecialchars($text) . '</span>';
+$ribbon = fn(string $tone, string $text, string $id = ''): string =>
+    '<span class="ribbon ribbon--' . $tone . '"'
+    . ($id !== '' ? ' id="' . htmlspecialchars($id) . '"' : '')
+    . '>' . htmlspecialchars($text) . '</span>';
+
+$initialJson = json_encode(
+    metrics_public($m),
+    JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT
+);
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -233,10 +154,23 @@ $ribbon = fn(string $tone, string $text): string =>
 </script>
 <meta name="author" content="Md. Manik Sarker">
 <link rel="author" href="https://maniksarker.com/">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800&family=Open+Sans:wght@400;600;700&display=swap" rel="stylesheet">
+<link rel="preload" href="/assets/fonts/Montserrat-Variable.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/assets/fonts/OpenSans-Variable.woff2" as="font" type="font/woff2" crossorigin>
 <style>
+  /* self-hosted variable fonts (SIL OFL, see assets/fonts/OFL-*.txt) */
+  @font-face{
+    font-family:"Montserrat";font-style:normal;font-weight:100 900;
+    font-display:swap;src:url("/assets/fonts/Montserrat-Variable.woff2") format("woff2");
+    unicode-range:U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+      U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+  }
+  @font-face{
+    font-family:"Open Sans";font-style:normal;font-weight:300 800;
+    font-display:swap;src:url("/assets/fonts/OpenSans-Variable.woff2") format("woff2");
+    unicode-range:U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+      U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+  }
+
   :root{
     --red:#c33332;
     --red-bright:#e51a1b;
@@ -424,7 +358,7 @@ $ribbon = fn(string $tone, string $text): string =>
   .quickbar{
     background:var(--white);border:1px solid var(--line);
     border-radius:var(--radius);box-shadow:var(--shadow);
-    display:grid;grid-template-columns:repeat(4,1fr) auto;
+    display:grid;grid-template-columns:1.18fr .85fr 1fr .82fr auto;
     overflow:hidden;
   }
   .quickbar__field{padding:20px 24px;border-right:1px solid var(--line-soft);min-width:0}
@@ -798,18 +732,141 @@ $ribbon = fn(string $tone, string $text): string =>
   .toast__action:hover{opacity:1;background:rgba(255,255,255,.08)}
 
   @media (prefers-reduced-motion:reduce){
+    .spark-wrap{transition:none}
     .preloader__mark::before,.preloader__bar span{animation:none}
     .preloader__bar span{width:100%}
     body.is-loaded .card{animation:none}
     .theme-toggle:hover{transform:none}
+    .hero__health-dot,.live-toggle__dot{animation:none}
   }
   @media (max-width:680px){
     .to-top{width:46px;height:46px}
     .theme-toggle{order:-1}
   }
+
+  /* ================= SKIP LINK / A11Y ================= */
+  .skip-link{
+    position:fixed;top:10px;left:10px;z-index:10001;
+    transform:translateY(-180%);
+    background:var(--red);color:#fff;text-decoration:none;
+    font-family:var(--head);font-size:.72rem;font-weight:700;
+    letter-spacing:.12em;text-transform:uppercase;
+    padding:11px 18px;border-radius:5px;
+    transition:transform .18s ease;
+  }
+  .skip-link:focus{transform:none}
+  .visually-hidden{
+    position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;
+    overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0;
+  }
+  :where(a,button,[tabindex]):focus-visible{
+    outline:2px solid var(--red);outline-offset:3px;border-radius:3px;
+  }
+
+  /* ================= HERO HEALTH ================= */
+  .hero__health{
+    display:inline-flex;align-items:center;gap:10px;margin-top:22px;
+    padding:9px 16px;border:1px solid var(--ok-bd);background:var(--ok-bg);
+    border-radius:999px;font-size:.76rem;font-weight:600;color:var(--ok-fg);
+    max-width:100%;flex-wrap:wrap;justify-content:center;
+    transition:background .25s,border-color .25s,color .25s;
+  }
+  .hero__health-dot{
+    width:8px;height:8px;border-radius:50%;background:currentColor;flex:0 0 auto;
+    box-shadow:0 0 0 4px rgba(58,181,75,.16);
+    animation:pulse 2.4s ease-in-out infinite;
+  }
+  .hero__health-divider{width:1px;height:12px;background:currentColor;opacity:.28}
+  .hero__health-note{font-weight:400;opacity:.85}
+  .hero__health[data-status="warn"]{border-color:var(--warn-bd);background:var(--warn-bg);color:var(--warn-fg)}
+  .hero__health[data-status="warn"] .hero__health-dot{box-shadow:0 0 0 4px rgba(148,103,10,.14)}
+  .hero__health[data-status="crit"]{border-color:var(--bad-bd);background:var(--bad-bg);color:var(--bad-fg)}
+  .hero__health[data-status="crit"] .hero__health-dot{box-shadow:0 0 0 4px rgba(163,36,36,.16);animation-duration:1.2s}
+  @keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.55;transform:scale(.82)}}
+
+  /* ================= LIVE CONTROL ================= */
+  .quickbar__action{display:flex;align-items:center;gap:14px;padding:12px 16px}
+  .live{display:flex;flex-direction:column;align-items:flex-start;gap:2px;min-width:0}
+  .live-toggle{
+    display:inline-flex;align-items:center;gap:7px;border:0;background:transparent;padding:0;
+    font-family:var(--head);font-size:.72rem;font-weight:700;letter-spacing:.14em;
+    text-transform:uppercase;color:var(--ok-fg);cursor:pointer;
+  }
+  .live-toggle__dot{
+    width:8px;height:8px;border-radius:50%;background:currentColor;
+    box-shadow:0 0 0 3px rgba(58,181,75,.18);
+    animation:pulse 2.4s ease-in-out infinite;
+  }
+  .live-toggle[aria-pressed="false"]{color:var(--muted)}
+  .live-toggle[aria-pressed="false"] .live-toggle__dot{animation:none;box-shadow:none;opacity:.55}
+  .live-toggle.is-error{color:var(--bad-fg)}
+  .live-toggle.is-error .live-toggle__dot{animation-duration:1s}
+  .live-updated{font-size:.64rem;color:var(--muted);white-space:nowrap;letter-spacing:.01em}
+  .refresh-btn{display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+  .refresh-btn__icon{
+    width:13px;height:13px;stroke:currentColor;fill:none;
+    stroke-width:2;stroke-linecap:round;stroke-linejoin:round;
+  }
+  .refresh-btn.is-busy .refresh-btn__icon{animation:spin .7s linear infinite}
+
+  /* ================= COPY BUTTON ================= */
+  .qv{display:inline-flex;align-items:center;gap:8px;max-width:100%;min-width:0}
+  .qv__text{overflow:hidden;text-overflow:ellipsis}
+  .copy-btn{
+    flex:0 0 auto;display:inline-grid;place-items:center;width:22px;height:22px;padding:0;
+    border:1px solid transparent;border-radius:4px;background:transparent;color:var(--muted);
+    cursor:pointer;opacity:0;
+    transition:opacity .15s,color .15s,border-color .15s,background .15s;
+  }
+  .copy-btn svg{width:12px;height:12px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+  .qv:hover .copy-btn,.copy-btn:focus-visible{opacity:1}
+  .copy-btn:hover{color:var(--red);border-color:var(--ring);background:var(--icon-bg)}
+  .copy-btn.is-copied{color:var(--ok-fg);opacity:1}
+  @media (hover:none){.copy-btn{opacity:.7}}
+
+  /* ================= SPARKLINES ================= */
+  .spark-wrap{height:0;margin:0;opacity:0;overflow:hidden;
+    transition:height .35s ease,margin .35s ease,opacity .45s ease}
+  .spark-wrap.is-live{height:36px;margin:14px 0 12px;opacity:1}
+  .spark{width:100%;height:100%;display:block;overflow:visible}
+  .spark__line{
+    fill:none;stroke:var(--red);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;
+    vector-effect:non-scaling-stroke;
+  }
+  .spark__area{fill:rgba(195,51,50,.10);stroke:none}
+  .spark[data-tone="warn"] .spark__line{stroke:#e0a106}
+  .spark[data-tone="warn"] .spark__area{fill:rgba(224,161,6,.12)}
+  .spark[data-tone="bad"] .spark__line{stroke:#e01b1b}
+  .spark[data-tone="bad"] .spark__area{fill:rgba(224,27,27,.13)}
+
+  @keyframes valueflash{0%{color:var(--red)}100%{color:inherit}}
+  .is-updated{animation:valueflash .9s ease-out}
+
+  /* ================= MISC ================= */
+  .inline-link{color:var(--red);text-decoration:none;border-bottom:1px solid transparent}
+  .inline-link:hover{border-bottom-color:currentColor}
+  .footer-version{opacity:.75}
+  .kbd-hint{opacity:.8;white-space:nowrap}
+  kbd{
+    font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.68em;
+    background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.18);border-bottom-width:2px;
+    border-radius:3px;padding:1px 5px;margin:0 2px;color:inherit;
+  }
+
+  @media (max-width:680px){
+    .quickbar__action{flex-direction:column;align-items:stretch;gap:12px;padding:14px 20px 18px}
+    .live{flex-direction:row;align-items:center;justify-content:space-between;gap:10px}
+    .quickbar__action .btn{width:100%;text-align:center}
+    .live-updated{font-size:.68rem}
+    .hero__health{border-radius:12px;text-align:center;line-height:1.5}
+    .hero__health-divider{display:none}
+    .spark-wrap.is-live{height:32px}
+  }
 </style>
 </head>
 <body>
+
+<a class="skip-link" href="#main">Skip to dashboard</a>
 
 <!-- ============ PRELOADER ============ -->
 <div class="preloader" id="preloader" role="status" aria-live="polite" aria-label="Loading server dashboard">
@@ -866,9 +923,6 @@ $ribbon = fn(string $tone, string $text): string =>
         </svg>
       </button>
       <span class="status-pill" id="statusPill"><i></i><span id="statusText">Online</span></span>
-      <?php if ($behindCf): ?>
-        <a class="btn btn--ghost" href="<?= htmlspecialchars($selfUrl) ?>" title="Public HTTPS endpoint">Cloudflare Tunnel</a>
-      <?php endif; ?>
     </div>
   </div>
 </header>
@@ -878,7 +932,14 @@ $ribbon = fn(string $tone, string $text): string =>
   <div class="container">
     <span class="hero__eyebrow">Live system report</span>
     <h1>Server Dashboard</h1>
-    <p>Real-time health and configuration for <code><?= htmlspecialchars($hostname) ?></code>, served over secure HTTPS through a Cloudflare Tunnel.</p>
+    <p>Real-time health and configuration for <code><?= htmlspecialchars($hostname) ?></code>, <?= $heroServed ?>.</p>
+
+    <div class="hero__health" id="healthSummary" data-status="<?= htmlspecialchars($health['overall']) ?>" role="status" aria-live="polite">
+      <span class="hero__health-dot" aria-hidden="true"></span>
+      <span class="hero__health-text" id="healthHeadline"><?= htmlspecialchars($health['headline']) ?></span>
+      <span class="hero__health-divider" aria-hidden="true"></span>
+      <span class="hero__health-note" id="healthNote"><?= htmlspecialchars($health['note']) ?></span>
+    </div>
   </div>
 </section>
 
@@ -886,33 +947,59 @@ $ribbon = fn(string $tone, string $text): string =>
   <div class="quickbar">
     <div class="quickbar__field">
       <div class="quickbar__k">Hostname</div>
-      <div class="quickbar__v"><?= htmlspecialchars($hostname) ?><small><?= htmlspecialchars($osName) ?></small></div>
+      <div class="quickbar__v">
+        <span class="qv">
+          <span class="qv__text"><?= htmlspecialchars($hostname) ?></span>
+          <button class="copy-btn" type="button" data-copy="<?= htmlspecialchars($hostname) ?>" aria-label="Copy hostname" title="Copy hostname">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 012-2h10"/></svg>
+          </button>
+        </span>
+        <small><?= htmlspecialchars($osName) ?></small>
+      </div>
     </div>
     <div class="quickbar__field">
       <div class="quickbar__k">Uptime</div>
-      <div class="quickbar__v"><?= htmlspecialchars($uptimeStr) ?><small id="clock"><?= date('H:i:s') ?> UTC</small></div>
+      <div class="quickbar__v"><span id="qv-uptime"><?= htmlspecialchars($uptimeStr) ?></span><small id="clock"><?= date('H:i:s') ?> UTC</small></div>
     </div>
     <div class="quickbar__field">
       <div class="quickbar__k">Server IP</div>
-      <div class="quickbar__v"><?= htmlspecialchars($serverIp) ?><small>kernel <?= htmlspecialchars($kernel) ?></small></div>
+      <div class="quickbar__v">
+        <span class="qv">
+          <span class="qv__text"><?= htmlspecialchars($serverIp) ?></span>
+          <button class="copy-btn" type="button" data-copy="<?= htmlspecialchars($serverIp) ?>" aria-label="Copy server IP" title="Copy server IP">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 012-2h10"/></svg>
+          </button>
+        </span>
+        <small>kernel <?= htmlspecialchars($kernel) ?></small>
+      </div>
     </div>
     <div class="quickbar__field">
       <div class="quickbar__k">Runtime</div>
       <div class="quickbar__v">PHP <?= htmlspecialchars($phpVersion) ?><small><?= htmlspecialchars($serverSoft) ?></small></div>
     </div>
     <div class="quickbar__action">
-      <a class="btn btn--solid" href="<?= htmlspecialchars($_SERVER['REQUEST_URI'] ?? '/') ?>">Refresh</a>
+      <div class="live">
+        <button class="live-toggle" id="liveToggle" type="button" aria-pressed="true" aria-label="Pause live updates" title="Pause live updates (L)">
+          <span class="live-toggle__dot" aria-hidden="true"></span>
+          <span id="liveLabel">Live</span>
+        </button>
+        <span class="live-updated" id="liveUpdated">updated just now</span>
+      </div>
+      <button class="btn btn--solid refresh-btn" id="refreshBtn" type="button" title="Refresh now (R)">
+        <svg class="refresh-btn__icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1015-6.7"/><path d="M3 4v5h5"/></svg>
+        Refresh
+      </button>
     </div>
   </div>
 </div>
 
 <!-- ============ OVERVIEW ============ -->
-<main class="container">
+<main class="container" id="main" tabindex="-1">
   <section class="section" id="overview">
     <div class="section__head section__head--center">
       <span class="section__eyebrow">At a glance</span>
       <h2 class="section__title">System Overview</h2>
-      <p class="section__sub">Vitals sampled directly from the kernel · <?= gmdate('D, d M Y H:i:s') ?> UTC</p>
+      <p class="section__sub">Vitals sampled directly from the kernel · <span id="sampledAt"><?= gmdate('D, d M Y H:i:s') ?> UTC</span></p>
     </div>
 
     <div class="grid">
@@ -924,7 +1011,7 @@ $ribbon = fn(string $tone, string $text): string =>
             <span class="ribbon ribbon--ok">Running</span>
           </div>
           <div class="card__label">Uptime</div>
-          <p class="card__value"><?= htmlspecialchars($uptimeStr) ?></p>
+          <p class="card__value" id="v-uptime"><?= htmlspecialchars($uptimeStr) ?></p>
           <p class="card__meta">Since last boot · server time <span id="clock-hms"><?= gmdate('H:i:s') ?></span> UTC</p>
         </article>
       </div>
@@ -934,12 +1021,13 @@ $ribbon = fn(string $tone, string $text): string =>
         <article class="card">
           <div class="card__top">
             <span class="card__icon"><svg viewBox="0 0 24 24"><path d="M3 17l5-6 4 4 3-4 6 6"/></svg></span>
-            <?= $ribbon($grade($loadPct), $loadPct > 90 ? 'High' : ($loadPct > 65 ? 'Busy' : 'Healthy')) ?>
+            <?= $ribbon($grade($loadPct, 70, 90), $loadPct > 90 ? 'High' : ($loadPct > 70 ? 'Busy' : 'Healthy'), 'ribbon-load') ?>
           </div>
           <div class="card__label">Load Average</div>
-          <p class="card__value"><?= implode(' <span class="unit">/</span> ', array_map('htmlspecialchars', $loadAvg)) ?></p>
-          <p class="card__meta">1m / 5m / 15m · <?= (int)$cpuCount ?> vCPU<?= $cpuCount > 1 ? 's' : '' ?> · <?= $loadPct ?>% capacity</p>
-          <?php $bar($loadPct, $grade($loadPct)); ?>
+          <p class="card__value" id="v-load"><span data-load="1"><?= htmlspecialchars($loadAvg[0]) ?></span> <span class="unit">/</span> <span data-load="5"><?= htmlspecialchars($loadAvg[1]) ?></span> <span class="unit">/</span> <span data-load="15"><?= htmlspecialchars($loadAvg[2]) ?></span></p>
+          <p class="card__meta" id="m-load-note">1m / 5m / 15m · <?= (int)$cpuCount ?> vCPU<?= $cpuCount > 1 ? 's' : '' ?> · <?= $loadPct ?>% capacity</p>
+          <div class="spark-wrap"><svg class="spark" data-spark="load" viewBox="0 0 240 36" preserveAspectRatio="none" aria-hidden="true"><path class="spark__area"/><polyline class="spark__line"/></svg></div>
+          <?php $bar($loadPct, $grade($loadPct, 70, 90), 'bar-load'); ?>
         </article>
       </div>
 
@@ -948,12 +1036,13 @@ $ribbon = fn(string $tone, string $text): string =>
         <article class="card">
           <div class="card__top">
             <span class="card__icon"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="10" rx="2"/><path d="M7 7v10M12 7v10M17 7v10"/></svg></span>
-            <?= $ribbon($grade($memPct), $memPct > 90 ? 'Critical' : ($memPct > 75 ? 'Elevated' : 'Normal')) ?>
+            <?= $ribbon($grade($memPct, 75, 90), $memPct > 90 ? 'Critical' : ($memPct > 75 ? 'Elevated' : 'Normal'), 'ribbon-mem') ?>
           </div>
           <div class="card__label">Memory</div>
-          <p class="card__value"><?= fmt_bytes($memUsed) ?> <span class="unit">of <?= fmt_bytes($memTotal) ?></span></p>
-          <p class="card__meta"><?= $memPct ?>% used · <?= fmt_bytes($memAvail) ?> available<?= $swapTotal > 0 ? ' · swap ' . fmt_bytes($swapTotal - $swapFree) . '/' . fmt_bytes($swapTotal) : '' ?></p>
-          <?php $bar($memPct, $grade($memPct)); ?>
+          <p class="card__value"><span id="v-mem"><?= fmt_bytes($memUsed) ?></span> <span class="unit">of <span id="v-mem-total"><?= fmt_bytes($memTotal) ?></span></span></p>
+          <p class="card__meta" id="m-mem-note"><?= $memPct ?>% used · <?= fmt_bytes($memAvail) ?> available<?= $swapTotal > 0 ? ' · swap ' . fmt_bytes($swapUsed) . '/' . fmt_bytes($swapTotal) : '' ?></p>
+          <div class="spark-wrap"><svg class="spark" data-spark="mem" viewBox="0 0 240 36" preserveAspectRatio="none" aria-hidden="true"><path class="spark__area"/><polyline class="spark__line"/></svg></div>
+          <?php $bar($memPct, $grade($memPct, 75, 90), 'bar-mem'); ?>
         </article>
       </div>
 
@@ -962,12 +1051,13 @@ $ribbon = fn(string $tone, string $text): string =>
         <article class="card">
           <div class="card__top">
             <span class="card__icon"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg></span>
-            <?= $ribbon($grade($diskPct), $diskPct > 90 ? 'Full' : ($diskPct > 75 ? 'Filling' : 'Healthy')) ?>
+            <?= $ribbon($grade($diskPct, 75, 90), $diskPct > 90 ? 'Full' : ($diskPct > 75 ? 'Filling' : 'Healthy'), 'ribbon-disk') ?>
           </div>
           <div class="card__label">Storage · root</div>
-          <p class="card__value"><?= fmt_bytes($diskFree) ?> <span class="unit">free</span></p>
-          <p class="card__meta"><?= fmt_bytes($diskUsed) ?> of <?= fmt_bytes($diskTotal) ?> used · <?= $diskPct ?>%<?= $hasData ? ' · /data ' . fmt_bytes($dataFree) . ' free of ' . fmt_bytes($dataTotal) : '' ?></p>
-          <?php $bar($diskPct, $grade($diskPct)); ?>
+          <p class="card__value"><span id="v-disk"><?= fmt_bytes($diskFree) ?></span> <span class="unit">free</span></p>
+          <p class="card__meta" id="m-disk-note"><?= fmt_bytes($diskUsed) ?> of <?= fmt_bytes($diskTotal) ?> used · <?= $diskPct ?>%<?= $hasData ? ' · /data ' . fmt_bytes($dataFree) . ' free of ' . fmt_bytes($dataTotal) : '' ?></p>
+          <div class="spark-wrap"><svg class="spark" data-spark="disk" viewBox="0 0 240 36" preserveAspectRatio="none" aria-hidden="true"><path class="spark__area"/><polyline class="spark__line"/></svg></div>
+          <?php $bar($diskPct, $grade($diskPct, 75, 90), 'bar-disk'); ?>
         </article>
       </div>
 
@@ -1000,7 +1090,7 @@ $ribbon = fn(string $tone, string $text): string =>
             <div class="row"><span class="row__k">Public host</span><span class="row__v"><?= htmlspecialchars($host) ?></span></div>
             <div class="row"><span class="row__k">Server IP</span><span class="row__v"><?= htmlspecialchars($serverIp) ?></span></div>
             <div class="row"><span class="row__k">Your IP</span><span class="row__v"><?= htmlspecialchars($clientIp) ?></span></div>
-            <div class="row"><span class="row__k">Route</span><span class="row__v"><?= $behindCf ? 'Cloudflare edge → tunnel' : 'Direct connection' ?></span></div>
+            <div class="row"><span class="row__k">Route</span><span class="row__v"><?= htmlspecialchars($routeText) ?></span></div>
           </div>
         </article>
       </div>
@@ -1049,7 +1139,7 @@ $ribbon = fn(string $tone, string $text): string =>
             <span class="chip"><b>os</b> <?= htmlspecialchars(ucfirst($osFamily)) ?> <?= htmlspecialchars($osVersion) ?></span>
             <span class="chip"><b>arch</b> <?= htmlspecialchars($arch) ?></span>
             <span class="chip"><b>sapi</b> <?= htmlspecialchars(PHP_SAPI) ?></span>
-            <span class="chip"><b>tunnel</b> Cloudflare</span>
+            <?php if ($behindCf): ?><span class="chip"><b>tunnel</b> Cloudflare</span><?php endif; ?>
           </div>
           <div class="rows">
             <div class="row"><span class="row__k">Operating system</span><span class="row__v"><?= htmlspecialchars($osName) ?></span></div>
@@ -1068,10 +1158,10 @@ $ribbon = fn(string $tone, string $text): string =>
           <div class="card__label">Delivery</div>
           <div class="rows">
             <div class="row"><span class="row__k">Protocol</span><span class="row__v"><?= htmlspecialchars(strtoupper($protocol)) ?></span></div>
-            <div class="row"><span class="row__k">TLS</span><span class="row__v">Cloudflare edge</span></div>
-            <div class="row"><span class="row__k">Origin</span><span class="row__v">127.0.0.1:80</span></div>
+            <div class="row"><span class="row__k">TLS</span><span class="row__v"><?= htmlspecialchars($tlsText) ?></span></div>
+            <div class="row"><span class="row__k">Origin</span><span class="row__v"><?= htmlspecialchars($origin) ?></span></div>
           </div>
-          <p class="card__meta" style="margin-top:16px">Requests terminate at the nearest Cloudflare PoP and travel through an encrypted tunnel — no inbound ports are exposed.</p>
+          <p class="card__meta" style="margin-top:16px"><?= htmlspecialchars($deliveryNote) ?></p>
         </article>
       </div>
     </div>
@@ -1091,10 +1181,15 @@ $ribbon = fn(string $tone, string $text): string =>
       <div class="col-12">
         <article class="card">
           <div class="rows" style="margin-top:0">
-            <div class="row"><span class="row__k">Public endpoint</span><span class="row__v"><?= htmlspecialchars($selfUrl) ?></span></div>
+            <div class="row"><span class="row__k">Public endpoint</span><span class="row__v">
+              <span class="qv"><span class="qv__text"><?= htmlspecialchars($selfUrl) ?></span><button class="copy-btn" type="button" data-copy="<?= htmlspecialchars($selfUrl) ?>" aria-label="Copy public endpoint" title="Copy public endpoint"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 012-2h10"/></svg></button></span>
+            </span></div>
             <div class="row"><span class="row__k">Client address</span><span class="row__v"><?= htmlspecialchars($clientIp) ?></span></div>
-            <div class="row"><span class="row__k">Server address</span><span class="row__v"><?= htmlspecialchars($serverIp) ?></span></div>
+            <div class="row"><span class="row__k">Server address</span><span class="row__v">
+              <span class="qv"><span class="qv__text"><?= htmlspecialchars($serverIp) ?></span><button class="copy-btn" type="button" data-copy="<?= htmlspecialchars($serverIp) ?>" aria-label="Copy server address" title="Copy server address"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 012-2h10"/></svg></button></span>
+            </span></div>
             <div class="row"><span class="row__k">Edge provider</span><span class="row__v"><?= $behindCf ? 'Cloudflare (' . htmlspecialchars($_SERVER['HTTP_CF_RAY'] ?? 'active') . ')' : 'Direct connection' ?></span></div>
+            <div class="row"><span class="row__k">JSON API</span><span class="row__v"><a class="inline-link" href="/api/metrics">/api/metrics</a> · <a class="inline-link" href="/api/health">/api/health</a></span></div>
             <div class="row"><span class="row__k">Request ID</span><span class="row__v"><?= htmlspecialchars(bin2hex(random_bytes(8))) ?></span></div>
           </div>
         </article>
@@ -1107,8 +1202,8 @@ $ribbon = fn(string $tone, string $text): string =>
 <footer class="site-footer">
   <div class="container">
     <div>
-      <b><?= htmlspecialchars($hostname) ?></b> · served by <code><?= htmlspecialchars($serverSoft) ?></code> + <code>PHP <?= htmlspecialchars($phpVersion) ?></code>
-      <div style="margin-top:6px;font-size:.75rem">Rendered in <?= number_format((microtime(true) - $_SERVER['REQUEST_TIME_FLOAT']) * 1000, 1) ?> ms · <?= gmdate('c') ?></div>
+      <b><?= htmlspecialchars($hostname) ?></b> · served by <code><?= htmlspecialchars($serverSoft) ?></code> + <code>PHP <?= htmlspecialchars($phpVersion) ?></code> · <span class="footer-version">v<?= htmlspecialchars(APP_VERSION) ?></span>
+      <div style="margin-top:6px;font-size:.75rem">Rendered in <?= number_format((microtime(true) - $_SERVER['REQUEST_TIME_FLOAT']) * 1000, 1) ?> ms · <?= gmdate('c') ?> · <span class="kbd-hint"><kbd>R</kbd> refresh <span aria-hidden="true">·</span> <kbd>L</kbd> live</span></div>
     </div>
     <div class="credit">
       <div>
@@ -1139,6 +1234,7 @@ $ribbon = fn(string $tone, string $text): string =>
 </button>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
+<span class="visually-hidden" id="liveAnnouncer" role="status" aria-live="polite"></span>
 
 <script>
   (function () {
@@ -1312,6 +1408,389 @@ $ribbon = fn(string $tone, string $text): string =>
       window.clearTimeout(toastTimer);
       toastTimer = window.setTimeout(hideToast, 7000);
     }
+
+    /* ---------- copy to clipboard ---------- */
+    function fallbackCopy(text, done) {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '-100px';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); done(); } catch (e) {}
+      document.body.removeChild(ta);
+    }
+
+    document.addEventListener('click', function (e) {
+      var btn = e.target && e.target.closest ? e.target.closest('.copy-btn') : null;
+      if (!btn) return;
+      var text = btn.getAttribute('data-copy') || '';
+      if (!text) return;
+      var done = function () {
+        btn.classList.add('is-copied');
+        showToast('Copied ' + text);
+        window.setTimeout(function () { btn.classList.remove('is-copied'); }, 1600);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done).catch(function () { fallbackCopy(text, done); });
+      } else {
+        fallbackCopy(text, done);
+      }
+    });
+
+    /* ---------- live metrics ---------- */
+    var INITIAL = <?= $initialJson ?: 'null' ?>;
+    var LIVE_KEY = 'ib-live';
+    var liveOn = true;
+    try { liveOn = localStorage.getItem(LIVE_KEY) !== '0'; } catch (e) {}
+
+    var liveToggle   = document.getElementById('liveToggle');
+    var liveLabel    = document.getElementById('liveLabel');
+    var liveUpdated  = document.getElementById('liveUpdated');
+    var refreshBtn   = document.getElementById('refreshBtn');
+    var announcer    = document.getElementById('liveAnnouncer');
+    var healthEl     = document.getElementById('healthSummary');
+    var healthHead   = document.getElementById('healthHeadline');
+    var healthNote   = document.getElementById('healthNote');
+
+    var liveTimer = null;
+    var liveInFlight = false;
+    var liveFails = 0;
+    var lastAt = 0;
+    var lastStatus = '';
+    var HISTORY_MAX = 40;
+    var history = { load: [], mem: [], disk: [] };
+
+    function byId(id) { return document.getElementById(id); }
+
+    function setText(id, value) {
+      var el = byId(id);
+      if (el) el.textContent = value;
+    }
+
+    function flash(el) {
+      if (!el || reduced) return;
+      el.classList.remove('is-updated');
+      void el.offsetWidth;
+      el.classList.add('is-updated');
+      window.setTimeout(function () { el.classList.remove('is-updated'); }, 950);
+    }
+
+    function setBar(id, pct, tone) {
+      var el = byId(id);
+      if (!el || !el.firstElementChild) return;
+      el.firstElementChild.style.width = Math.max(0, Math.min(100, pct)) + '%';
+      var fill = el.firstElementChild;
+      fill.classList.remove('ok', 'warn', 'bad');
+      if (tone) fill.classList.add(tone);
+    }
+
+    function setRibbon(id, tone, label) {
+      var el = byId(id);
+      if (!el) return;
+      el.className = 'ribbon ribbon--' + tone;
+      el.textContent = label;
+    }
+
+    function toneOf(pct, warn, crit) {
+      return pct > crit ? 'bad' : (pct > warn ? 'warn' : 'ok');
+    }
+
+    function labelOf(tone, labels) {
+      return tone === 'bad' ? labels[2] : (tone === 'warn' ? labels[1] : labels[0]);
+    }
+
+    function drawSpark(svg, values) {
+      var line = svg.querySelector('.spark__line');
+      var area = svg.querySelector('.spark__area');
+      if (!line || !area || !values.length) return;
+
+      var W = 240, H = 36, inset = 3;
+      var min = Math.min.apply(null, values);
+      var max = Math.max.apply(null, values);
+      var span = max - min;
+
+      /* keep at least an 8-point window so small noise stays small */
+      var margin = Math.max(1, span * 0.2);
+      var lo = Math.max(0, min - margin);
+      var hi = Math.min(100, max + margin);
+      if (hi - lo < 8) {
+        lo = Math.max(0, Math.min(lo, 92));
+        hi = lo + 8;
+      }
+
+      var step = values.length > 1 ? (W - inset * 2) / (values.length - 1) : 0;
+      var pts = [];
+      for (var i = 0; i < values.length; i++) {
+        var x = inset + step * i;
+        var y = H - inset - ((values[i] - lo) / (hi - lo)) * (H - inset * 2);
+        pts.push(x.toFixed(2) + ',' + y.toFixed(2));
+      }
+
+      line.setAttribute('points', pts.join(' '));
+
+      var d = 'M' + pts[0].replace(',', ' ');
+      for (var j = 1; j < pts.length; j++) d += 'L' + pts[j].replace(',', ' ');
+      d += 'L' + (W - inset) + ' ' + H + 'L' + inset + ' ' + H + 'Z';
+      area.setAttribute('d', pts.length > 1 ? d : '');
+    }
+
+    function spark(series, value, tone, seed) {
+      var svg = document.querySelector('.spark[data-spark="' + series + '"]');
+      if (!svg) return;
+      var arr = history[series];
+      arr.push(value);
+      if (seed && arr.length === 1) arr.push(value);
+      if (arr.length > HISTORY_MAX) arr.shift();
+      svg.setAttribute('data-tone', tone || 'ok');
+      drawSpark(svg, arr);
+      /* reveal only when there is a real trend, otherwise the line reads as a divider */
+      var range = Math.max.apply(null, arr) - Math.min.apply(null, arr);
+      if (arr.length >= 3 && range >= 0.4 && svg.parentElement) {
+        svg.parentElement.classList.add('is-live');
+      }
+    }
+
+    function applyMetrics(d, initial) {
+      if (!d) return;
+      lastAt = Date.now();
+
+      setText('qv-uptime', d.uptime.human);
+      setText('v-uptime', d.uptime.human);
+
+      /* load */
+      var l = d.load;
+      var loadTone = toneOf(l.percent, 70, 90);
+      var spans = document.querySelectorAll('#v-load [data-load]');
+      var loadVals = { '1': l['1m'], '5': l['5m'], '15': l['15m'] };
+      for (var i = 0; i < spans.length; i++) {
+        var k = spans[i].getAttribute('data-load');
+        spans[i].textContent = Number(loadVals[k] || 0).toFixed(2);
+      }
+      setText('m-load-note', '1m / 5m / 15m · ' + l.cpus + ' vCPU' + (l.cpus > 1 ? 's' : '') + ' · ' + l.percent + '% capacity');
+      setBar('bar-load', l.percent, loadTone);
+      setRibbon('ribbon-load', loadTone, labelOf(loadTone, ['Healthy', 'Busy', 'High']));
+      spark('load', l.percent, loadTone, initial);
+
+      /* memory */
+      var mem = d.memory;
+      var memTone = toneOf(mem.percent, 75, 90);
+      setText('v-mem', mem.used_human);
+      setText('v-mem-total', mem.total_human);
+      var memNote = mem.percent + '% used · ' + mem.available_human + ' available';
+      if (mem.swap_total > 0) memNote += ' · swap ' + mem.swap_used_human + '/' + mem.swap_total_human;
+      setText('m-mem-note', memNote);
+      setBar('bar-mem', mem.percent, memTone);
+      setRibbon('ribbon-mem', memTone, labelOf(memTone, ['Normal', 'Elevated', 'Critical']));
+      spark('mem', mem.percent, memTone, initial);
+
+      /* storage */
+      var disk = d.disk;
+      var diskTone = toneOf(disk.percent, 75, 90);
+      setText('v-disk', disk.free_human);
+      var diskNote = disk.used_human + ' of ' + disk.total_human + ' used · ' + disk.percent + '%';
+      if (disk.has_data) diskNote += ' · /data ' + disk.data_free_human + ' free of ' + disk.data_total_human;
+      setText('m-disk-note', diskNote);
+      setBar('bar-disk', disk.percent, diskTone);
+      setRibbon('ribbon-disk', diskTone, labelOf(diskTone, ['Healthy', 'Filling', 'Full']));
+      spark('disk', disk.percent, diskTone, initial);
+
+      /* health summary */
+      var st = d.status;
+      if (healthEl) healthEl.setAttribute('data-status', st.overall);
+      if (healthHead) healthHead.textContent = st.headline;
+      if (healthNote) healthNote.textContent = st.note;
+
+      if (!initial && st.overall !== lastStatus && announcer) {
+        announcer.textContent = 'Status changed. ' + st.headline + '. ' + st.note + '.';
+      }
+      lastStatus = st.overall;
+
+      var sampled = new Date(d.sampled_at * 1000).toUTCString().replace('GMT', 'UTC');
+      setText('sampledAt', sampled);
+
+      if (!initial) {
+        flash(byId('v-mem'));
+        flash(byId('v-mem-total'));
+        flash(byId('v-disk'));
+        flash(byId('v-load'));
+        flash(byId('qv-uptime'));
+        flash(byId('v-uptime'));
+      }
+
+      updateRelative();
+    }
+
+    function updateRelative() {
+      if (!liveUpdated) return;
+      if (!lastAt) {
+        liveUpdated.textContent = 'updated just now';
+        return;
+      }
+      var s = Math.max(0, Math.round((Date.now() - lastAt) / 1000));
+      var msg = s < 5 ? 'updated just now'
+              : (s < 60 ? 'updated ' + s + 's ago'
+                        : 'updated ' + Math.floor(s / 60) + 'm ago');
+      liveUpdated.textContent = liveOn ? msg : msg + ' · paused';
+    }
+
+    function setLiveState(state) {
+      if (!liveToggle) return;
+      liveToggle.classList.toggle('is-error', state === 'error');
+      liveToggle.setAttribute('aria-pressed', liveOn ? 'true' : 'false');
+      if (liveLabel) {
+        liveLabel.textContent = !liveOn ? 'Paused' : (state === 'error' ? 'Reconnecting' : 'Live');
+      }
+      var label = liveOn ? 'Pause live updates' : 'Resume live updates';
+      liveToggle.setAttribute('aria-label', label);
+      liveToggle.setAttribute('title', label + ' (L)');
+      updateRelative();
+    }
+
+    function liveDelay() {
+      return Math.min(60000, 10000 * Math.pow(2, Math.min(liveFails, 3)));
+    }
+
+    function scheduleLive() {
+      window.clearTimeout(liveTimer);
+      if (!liveOn || document.hidden) return;
+      liveTimer = window.setTimeout(pollLive, liveDelay());
+    }
+
+    function pollLive() {
+      if (liveInFlight) return;
+      liveInFlight = true;
+      if (refreshBtn) refreshBtn.classList.add('is-busy');
+
+      fetch('/api/metrics', { cache: 'no-store', headers: { Accept: 'application/json' } })
+        .then(function (r) {
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          return r.json();
+        })
+        .then(function (d) {
+          liveFails = 0;
+          applyMetrics(d, false);
+          setLiveState('ok');
+        })
+        .catch(function () {
+          liveFails++;
+          setLiveState('error');
+        })
+        .then(function () {
+          liveInFlight = false;
+          if (refreshBtn) refreshBtn.classList.remove('is-busy');
+          scheduleLive();
+        });
+    }
+
+    if (liveToggle) {
+      liveToggle.addEventListener('click', function () {
+        liveOn = !liveOn;
+        try { localStorage.setItem(LIVE_KEY, liveOn ? '1' : '0'); } catch (e) {}
+        if (liveOn) {
+          setLiveState('ok');
+          pollLive();
+        } else {
+          window.clearTimeout(liveTimer);
+          liveTimer = null;
+          setLiveState('paused');
+        }
+      });
+    }
+
+    if (refreshBtn) {
+      refreshBtn.addEventListener('click', function () {
+        if (!liveInFlight) pollLive();
+      });
+    }
+
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) {
+        window.clearTimeout(liveTimer);
+        liveTimer = null;
+      } else if (liveOn) {
+        pollLive();
+      }
+    });
+
+    window.addEventListener('online', function () {
+      syncNetwork();
+      if (liveOn) pollLive();
+    });
+
+    window.addEventListener('focus', function () {
+      if (liveOn && Date.now() - lastAt > 15000) pollLive();
+    });
+
+    document.addEventListener('keydown', function (e) {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      var el = e.target || {};
+      var tag = (el.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable) return;
+
+      if (e.key === 'r' || e.key === 'R') {
+        if (refreshBtn) { e.preventDefault(); refreshBtn.click(); }
+      } else if (e.key === 'l' || e.key === 'L') {
+        if (liveToggle) { e.preventDefault(); liveToggle.click(); }
+      }
+    });
+
+    window.setInterval(updateRelative, 1000);
+
+    if (INITIAL) {
+      applyMetrics(INITIAL, true);
+      lastStatus = INITIAL.status.overall;
+      setLiveState('ok');
+      scheduleLive();
+    } else {
+      pollLive();
+    }
+
+    if (!liveOn) setLiveState('paused');
+
+    /* ---------- active section (scrollspy) ---------- */
+    (function () {
+      var links = Array.prototype.slice.call(document.querySelectorAll('.nav a[href^="#"]'));
+      if (!links.length) return;
+
+      var items = [];
+      links.forEach(function (a) {
+        var el = document.getElementById(a.getAttribute('href').slice(1));
+        if (el) items.push({ link: a, el: el });
+      });
+      if (!items.length) return;
+
+      var ticking = false;
+      function update() {
+        ticking = false;
+        var line = window.scrollY + 150;
+        var active = items[0];
+        for (var i = 0; i < items.length; i++) {
+          var top = items[i].el.getBoundingClientRect().top + window.scrollY;
+          if (top <= line) active = items[i];
+        }
+        /* the last section may never reach the line on short pages */
+        if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2) {
+          active = items[items.length - 1];
+        }
+        for (var j = 0; j < items.length; j++) {
+          var on = items[j] === active;
+          items[j].link.classList.toggle('is-active', on);
+          if (on) items[j].link.setAttribute('aria-current', 'true');
+          else items[j].link.removeAttribute('aria-current');
+        }
+      }
+      function schedule() {
+        if (ticking) return;
+        ticking = true;
+        window.requestAnimationFrame(update);
+      }
+      window.addEventListener('scroll', schedule, { passive: true });
+      window.addEventListener('resize', schedule);
+      update();
+    })();
 
     /* ---------- PWA: install prompt ---------- */
     var installBtn = document.getElementById('installBtn');

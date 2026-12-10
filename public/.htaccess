@@ -12,6 +12,13 @@ AddType application/manifest+json .webmanifest
     # Public URL for the generated social card
     RewriteRule ^og\.png$ og.php [L]
 
+    # JSON API clean URLs
+    RewriteRule ^api/metrics/?$ api/metrics.php [L,QSA]
+    RewriteRule ^api/health/?$  api/health.php  [L,QSA]
+
+    # include-only directory
+    RewriteRule ^lib/ - [R=404,L]
+
     # Never expose the generated OG cache directly
     RewriteRule ^cache/ - [R=404,L]
 </IfModule>

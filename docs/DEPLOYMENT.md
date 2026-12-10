@@ -102,6 +102,7 @@ Then install the config manually:
 ```bash
 sudo install -m 644 deploy/nginx/snippets/og-route.conf /etc/nginx/snippets/og-route.conf
 sudo install -m 644 deploy/nginx/snippets/pwa.conf      /etc/nginx/snippets/pwa.conf
+sudo install -m 644 deploy/nginx/snippets/api.conf      /etc/nginx/snippets/api.conf
 sudo install -m 644 deploy/nginx/serverinfo.conf        /etc/nginx/sites-available/serverinfo
 sudo ln -sfn /etc/nginx/sites-available/serverinfo /etc/nginx/sites-enabled/serverinfo
 ```
@@ -129,6 +130,10 @@ curl -sI http://127.0.0.1/ | head -1                 # HTTP/1.1 200 OK
 curl -sI http://127.0.0.1/og.png | head -3           # HTTP/1.1 200 OK + image/png
 curl -sI http://127.0.0.1/manifest.webmanifest | grep -i content-type
 curl -sI http://127.0.0.1/sw.js | grep -i cache-control
+curl -s  http://127.0.0.1/api/health                 # {"status":"ok",...}
+curl -s  http://127.0.0.1/api/health?format=text     # OK All systems operational
+curl -sI http://127.0.0.1/api/metrics | grep -i cache-control   # no-store
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1/lib/system.php  # 404
 ```
 
 Expected:
@@ -140,7 +145,7 @@ Cache-Control: no-cache, must-revalidate
 
 ### 3.5 First visit
 
-Open `http://<server-ip>/`. You should see the hero, the quickbar with hostname/uptime/IP/PHP, and the three sections. The footer credit links to [maniksarker.com](https://maniksarker.com/).
+Open `http://<server-ip>/`. You should see the hero with a green health chip, the quickbar with hostname/uptime/IP/PHP, and the three sections. Values refresh every 10 seconds while the tab is visible; the **Live** control pauses it. The footer credit links to [maniksarker.com](https://maniksarker.com/).
 
 If the page loads but `/og.png` is blank, see [Troubleshooting](#9-troubleshooting).
 
@@ -284,11 +289,11 @@ sudo git pull
 sudo ./deploy/deploy.sh --nginx        # or --web-root /var/www/html for Apache
 ```
 
-Before deploying **any change to CSS, markup, JS, or icons**, bump the service worker version so installed clients drop the old cache:
+Before deploying **any change to CSS, markup, JS, fonts, or icons**, bump the service worker version so installed clients drop the old cache:
 
 ```bash
 # public/sw.js
-const VERSION = 'v1.0.1';   # → v1.0.2
+const VERSION = 'v1.1.0';   # → v1.1.1
 ```
 
 The page shows a “Dashboard updated to the latest version” toast when the new worker takes control.
@@ -346,6 +351,9 @@ sudo -u www-data php bin/make-icons.php /var/www/serverinfo/assets/icons
 | **Blank page / 500** | PHP fatal error | `sudo tail -50 /var/log/nginx/serverinfo.error.log`; run `php -l public/index.php` |
 | **`/og.png` returns 500** | `php-gd` missing | `php -m \| grep gd`; `sudo apt install php8.4-gd && sudo systemctl restart php8.4-fpm` |
 | **`/og.png` is blank or 404** | nginx snippet not included | confirm `include snippets/og-route.conf;` in the vhost; `sudo nginx -t && sudo systemctl reload nginx` |
+| **`/api/metrics` 404** | API snippet not included | add `include snippets/api.conf;` (Apache: `.htaccess` rewrites enabled); reload |
+| **`/api/health` returns 503** | a metric crossed the critical threshold | check the `checks` array; this is expected signalling for uptime monitors |
+| **Live chip says “Reconnecting”** | polling request failed | verify `/api/metrics` directly; the dashboard retries with backoff up to 60 s |
 | **OG image is stale** | 60 s cache per hostname | wait, or `sudo rm -f /var/www/serverinfo/cache/*.png` |
 | **Manifest served as `application/octet-stream`** | `pwa.conf` not included | add `include snippets/pwa.conf;`, reload nginx; on Apache ensure `.htaccess` is allowed |
 | **Changes don’t appear** | service worker cache | bump `VERSION` in `sw.js`, reload twice; DevTools → Application → Service Workers → Update |
@@ -410,7 +418,7 @@ sudo rm -f /etc/systemd/system/cloudflared-*.service
 
 # remove the site
 sudo rm -f /etc/nginx/sites-enabled/serverinfo /etc/nginx/sites-available/serverinfo
-sudo rm -f /etc/nginx/snippets/og-route.conf /etc/nginx/snippets/pwa.conf
+sudo rm -f /etc/nginx/snippets/og-route.conf /etc/nginx/snippets/pwa.conf /etc/nginx/snippets/api.conf
 sudo nginx -t && sudo systemctl reload nginx
 
 # remove the files

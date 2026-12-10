@@ -20,9 +20,10 @@ jobs:
 
       - name: Lint PHP
         run: |
-          php -l public/index.php
-          php -l public/og.php
-          php -l bin/make-icons.php
+          find public bin -name '*.php' -print0 | xargs -0 -n1 php -l
+
+      - name: Library self-test
+        run: php bin/selftest.php
 
       - name: Lint shell
         run: bash -n deploy/deploy.sh

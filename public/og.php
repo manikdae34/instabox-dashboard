@@ -1,85 +1,34 @@
 <?php
+declare(strict_types=1);
+
 /**
  * Dynamic Open Graph image generator.
  * Renders a 1200×630 PNG with live server metrics, cached for 60s.
  * Public URL: /og.png
  */
-declare(strict_types=1);
 
-/* ============================================================
-   Data collection (kept independent from the HTML page)
-   ============================================================ */
+require __DIR__ . '/lib/system.php';
 
-function og_read(string $path): string {
-    if (!is_readable($path)) return '';
-    $d = @file_get_contents($path);
-    return $d === false ? '' : $d;
-}
+$m = system_metrics();
 
-function og_kv(string $text, string $key): string {
-    return preg_match('/^' . preg_quote($key, '/') . '\s*:\s*(.+)$/m', $text, $m) ? trim($m[1]) : '';
-}
-
-function og_os(string $key): string {
-    static $d = null;
-    if ($d === null) {
-        $d = [];
-        foreach (explode("\n", og_read('/etc/os-release')) as $line) {
-            if (!str_contains($line, '=')) continue;
-            [$k, $v] = explode('=', $line, 2);
-            $d[trim($k)] = trim($v, " \t\"'");
-        }
-    }
-    return $d[$key] ?? '';
-}
-
-function og_bytes(float $b, int $p = 0): string {
-    if ($b < 0) return 'n/a';
-    $u = ['B', 'KB', 'MB', 'GB', 'TB'];
-    $i = 0;
-    while ($b >= 1024 && $i < 4) { $b /= 1024; $i++; }
-    return ($p > 0 ? round($b, $p) : (string) round($b)) . ' ' . $u[$i];
-}
-
-function og_uptime(float $s): string {
-    $s = (int) $s;
-    $d = intdiv($s, 86400);
-    $h = intdiv($s % 86400, 3600);
-    $m = intdiv($s % 3600, 60);
-    return $d ? "{$d}d {$h}h" : ($h ? "{$h}h {$m}m" : "{$m}m");
-}
-
-$hostname = gethostname() ?: 'server';
-$osName   = og_os('PRETTY_NAME') ?: php_uname('s');
-$kernel   = php_uname('r');
-$phpVer   = PHP_VERSION;
-$webSrv   = $_SERVER['SERVER_SOFTWARE'] ?? 'nginx';
-
-$upRaw = (float) (explode(' ', og_read('/proc/uptime'))[0] ?? 0);
-
-$cpuCount = 0;
-$cpuModel = '';
-foreach (preg_split('/\n\s*\n/', trim(og_read('/proc/cpuinfo'))) as $block) {
-    if ($cpuModel === '') $cpuModel = og_kv($block, 'model name') ?: og_kv($block, 'Model');
-    if (preg_match('/^processor\s*:/m', $block)) $cpuCount++;
-}
-$cpuCount = max(1, $cpuCount);
-$cpuModel = trim(preg_replace('/\s+/', ' ', $cpuModel)) ?: 'CPU';
-
-$mi       = og_read('/proc/meminfo');
-$memTotal = (float) filter_var(og_kv($mi, 'MemTotal'), FILTER_SANITIZE_NUMBER_FLOAT, FILTER_FLAG_ALLOW_FRACTION) * 1024;
-$memAvail = (float) filter_var(og_kv($mi, 'MemAvailable'), FILTER_SANITIZE_NUMBER_FLOAT, FILTER_FLAG_ALLOW_FRACTION) * 1024;
-$memUsed  = max(0, $memTotal - $memAvail);
-$memPct   = $memTotal > 0 ? round($memUsed / $memTotal * 100, 1) : 0;
-
-$diskTotal = (float) @disk_total_space('/');
-$diskFree  = (float) @disk_free_space('/');
-$diskPct   = $diskTotal > 0 ? round(($diskTotal - $diskFree) / $diskTotal * 100, 1) : 0;
-
-$proto = $_SERVER['HTTP_X_FORWARDED_PROTO'] ?? ((!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http');
-$proto = strtolower(trim(explode(',', $proto)[0]));
-$host  = trim(explode(',', (string) ($_SERVER['HTTP_X_FORWARDED_HOST'] ?? $_SERVER['HTTP_HOST'] ?? 'localhost'))[0]);
-$url   = $proto . '://' . $host . '/';
+$hostname  = $m['host']['hostname'];
+$osName    = $m['os']['name'];
+$kernel    = $m['host']['kernel'];
+$phpVer    = $m['host']['php'];
+$webSrv    = $m['host']['server'];
+$upRaw     = $m['uptime']['seconds'];
+$cpuCount  = $m['cpu']['count'];
+$cpuModel  = $m['cpu']['model'];
+$memTotal  = $m['memory']['total'];
+$memUsed   = $m['memory']['used'];
+$memPct    = $m['memory']['percent'];
+$diskTotal = $m['disk']['total'];
+$diskFree  = $m['disk']['free'];
+$diskPct   = $m['disk']['percent'];
+$proto     = $m['protocol']['scheme'];
+$host      = $m['protocol']['host'];
+$behindCf  = $m['protocol']['behind_cloudflare'];
+$url       = $proto . '://' . $host . '/';
 
 /* ============================================================
    Rendering
@@ -239,10 +188,10 @@ imagefilledrectangle($img, 80, 356, 1120, 357, $line);
 
 /* ---------- stats ---------- */
 $stats = [
-    ['UPTIME',  og_uptime($upRaw),                    'since last boot'],
+    ['UPTIME',  fmt_uptime($upRaw),                    'since last boot'],
     ['CPU',     $cpuCount . ' vCPU',                   $cpuModel],
-    ['MEMORY',  og_bytes($memUsed),                    $memPct . '% of ' . og_bytes($memTotal, 1)],
-    ['STORAGE', og_bytes($diskFree) . ' free',         $diskPct . '% used of ' . og_bytes($diskTotal, 1)],
+    ['MEMORY',  fmt_bytes($memUsed),                    $memPct . '% of ' . fmt_bytes($memTotal, 1)],
+    ['STORAGE', fmt_bytes($diskFree) . ' free',         $diskPct . '% used of ' . fmt_bytes($diskTotal, 1)],
 ];
 $colX = [80, 350, 620, 890];
 $colW = 240;
@@ -274,7 +223,7 @@ imagettftext($img, 19, 0, 80, 588, $c(90, 94, 106), $fontTextS, $urlShort);
 $credit = 'Template by Md. Manik Sarker  ·  maniksarker.com';
 imagettftext($img, 15, 0, 80, 615, $c(150, 152, 160), $fontText, $credit);
 
-$rightLabel = 'HTTPS  ·  Cloudflare Tunnel';
+$rightLabel = strtoupper($proto) . '  ·  ' . ($behindCf ? 'Cloudflare Tunnel' : 'Direct origin');
 $rw = $tw(17, $fontText, $rightLabel);
 $rx = $W - 80 - $rw;
 imagefilledellipse($img, (int) ($rx - 16), 580, 10, 10, $green);

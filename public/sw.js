@@ -1,7 +1,7 @@
 /* instabox service worker — offline shell + runtime caching */
 'use strict';
 
-const VERSION = 'v1.0.1';
+const VERSION = 'v1.1.0';
 const SHELL = 'ib-shell-' + VERSION;
 const RUNTIME = 'ib-runtime-' + VERSION;
 
@@ -13,7 +13,9 @@ const SHELL_ASSETS = [
   '/assets/icons/icon-512.png',
   '/assets/icons/icon-maskable-512.png',
   '/assets/icons/apple-touch-icon.png',
-  '/assets/icons/favicon-32.png'
+  '/assets/icons/favicon-32.png',
+  '/assets/fonts/Montserrat-Variable.woff2',
+  '/assets/fonts/OpenSans-Variable.woff2'
 ];
 
 /* ---------------- lifecycle ---------------- */
@@ -107,6 +109,9 @@ self.addEventListener('fetch', (event) => {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
   if (url.pathname === '/sw.js') return;
 
+  /* live data always goes to the network */
+  if (url.pathname.startsWith('/api/')) return;
+
   /* page navigations: fresh when online, cached shell when offline */
   if (request.mode === 'navigate') {
     if (url.pathname === '/offline.html') {
@@ -129,10 +134,5 @@ self.addEventListener('fetch', (event) => {
   if (url.origin === self.location.origin && STATIC_RE.test(url.pathname)) {
     event.respondWith(staleWhileRevalidate(request, RUNTIME));
     return;
-  }
-
-  /* webfonts */
-  if (url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com') {
-    event.respondWith(staleWhileRevalidate(request, RUNTIME));
   }
 });

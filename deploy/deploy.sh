@@ -74,7 +74,7 @@ chmod 775 "$WEB_ROOT/cache"
 
 # ---------------------------------------------------------------- validate
 log "Validating PHP syntax"
-for f in index.php og.php; do
+for f in index.php og.php lib/system.php api/metrics.php api/health.php; do
     if ! php -l "$WEB_ROOT/$f" >/dev/null 2>&1; then
         php -l "$WEB_ROOT/$f" || true
         die "Syntax error in $f — live files were replaced, fix and re-run"
@@ -101,6 +101,7 @@ if [[ $INSTALL_NGINX -eq 1 ]]; then
     install -d -m 755 /etc/nginx/snippets
     install -m 644 "$ROOT/deploy/nginx/snippets/og-route.conf"  /etc/nginx/snippets/og-route.conf
     install -m 644 "$ROOT/deploy/nginx/snippets/pwa.conf"       /etc/nginx/snippets/pwa.conf
+    install -m 644 "$ROOT/deploy/nginx/snippets/api.conf"       /etc/nginx/snippets/api.conf
 
     # Point the template at the real web root and PHP-FPM socket
     FPM_SOCK="$(ls /run/php/php*-fpm.sock 2>/dev/null | head -n1 || true)"
